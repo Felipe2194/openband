@@ -1,0 +1,30 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { moyoungPacket, parsePacket, parseFdd1, fromHex, toHex, HEADER_FEEA } from '../web/explorer.js';
+
+test('trama "buscar reloj" con cabecera FD DA', () => {
+  assert.equal(toHex(moyoungPacket(97)), 'fd da 10 05 61');
+  assert.equal(toHex(moyoungPacket(97, [], 0x20, HEADER_FEEA)), 'fe ea 20 05 61');
+});
+
+test('trama con payload', () => {
+  assert.equal(toHex(moyoungPacket(109, [0])), 'fd da 10 06 6d 00');
+});
+
+test('parsePacket con lo que mandó la pulsera', () => {
+  const p = parsePacket(fromHex('fd da 10 08 03 09 03 00'));
+  assert.equal(p.cmd, 3);
+  assert.equal(toHex(p.payload), '09 03 00');
+  assert.ok(p.lenOk);
+  assert.equal(parsePacket(fromHex('fd da 10 07 02 1c 03')).cmd, 2);
+  assert.equal(parsePacket(fromHex('69 0c 00 2e 09 00')), null);
+});
+
+test('FDD1 como tres uint24 LE', () => {
+  assert.deepEqual(parseFdd1(fromHex('69 0c 00 2e 09 00 a4 01 00')), [3177, 2350, 420]);
+});
+
+test('fromHex tolera espacios y 0x', () => {
+  assert.deepEqual([...fromHex('0xFE ea:20 05')], [0xfe, 0xea, 0x20, 0x05]);
+  assert.throws(() => fromHex('abc'));
+});

@@ -1,0 +1,244 @@
+import { parseHeartRate, rmssd } from './hr.js';
+import { Explorer, VENDOR_A6ED, VENDOR_FDDA } from './explorer.js';
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  connect: $('connect'), disconnect: $('disconnect'), csv: $('csv'),
+  status: $('status'), bpm: $('bpm'), battery: $('battery'), hrv: $('hrv'),
+  info: $('info'), log: $('log'), chart: $('chart'),
+};
+
+let device = null;
+let userDisconnected = false;
+let connectedAt = 0;
+let reconnecting = false; // evita dos bucles de reconexión en paralelo
+const samples = [];   // { t, bpm, rr: [] }
+const rrWindow = [];  // últimos RR (ms) para HRV
+const CHART_SECONDS = 120;
+
+function log(msg) {
+  const line = document.createElement('div');
+  line.textContent = `${new Date().toLocaleTimeString()}  ${msg}`;
+  ui.log.prepend(line);
+  console.log('[OpenBand]', msg);
+}
+const setStatus = (s) => { ui.status.textContent = s; };
+const setState = (st) => { document.body.dataset.state = st; }; // idle | connected | reconnecting
+
+if (!navigator.bluetooth) {
+  setStatus('Este navegador no soporta Web Bluetooth. Usá Chrome o Edge (PC/Android) o Bluefy (iPhone).');
+  ui.connect.disabled = true;
+} else {
+  navigator.bluetooth.getAvailability?.().then((ok) => {
+    if (!ok) setStatus('El navegador no detecta Bluetooth en esta PC. Verificá que esté encendido.');
+  });
+}
+
+const OPTIONAL_SERVICES = ['heart_rate', 'battery_service', 'device_information', VENDOR_A6ED, VENDOR_FDDA];
+
+async function pickAndConnect(acceptAll) {
+  try {
+    device = await navigator.bluetooth.requestDevice(
+      acceptAll
+        ? { acceptAllDevices: true, optionalServices: OPTIONAL_SERVICES }
+        : { filters: [{ namePrefix: 'H1' }, { services: ['heart_rate'] }], optionalServices: OPTIONAL_SERVICES },
+    );
+    log(`Elegido: ${device.name ?? '(sin nombre)'}`);
+    userDisconnected = false;
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    await connect();
+  } catch (e) {
+    log(`${e.name}: ${e.message}`);
+    setStatus(`No se pudo conectar: ${e.message}`);
+  }
+}
+
+ui.connect.addEventListener('click', () => pickAndConnect(false));
+$('connectAll').addEventListener('click', () => pickAndConnect(true));
+
+ui.disconnect.addEventListener('click', () => {
+  userDisconnected = true;
+  device?.gatt?.disconnect();
+});
+
+ui.csv.addEventListener('click', exportCsv);
+
+async function connect() {
+  setStatus(`Conectando a ${device.name ?? 'dispositivo'}…`);
+  const server = await device.gatt.connect();
+  log(`Conectado a ${device.name ?? device.id}`);
+
+  // Pulso en vivo
+  const hrService = await server.getPrimaryService('heart_rate');
+  const hrChar = await hrService.getCharacteristic('heart_rate_measurement');
+  hrChar.addEventListener('characteristicvaluechanged', onHeartRate);
+  await hrChar.startNotifications();
+
+  // Batería (read + notify si lo soporta)
+  try {
+    const batt = await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level');
+    showBattery((await batt.readValue()).getUint8(0));
+    if (batt.properties.notify) {
+      batt.addEventListener('characteristicvaluechanged', (e) => showBattery(e.target.value.getUint8(0)));
+      await batt.startNotifications();
+    }
+  } catch (e) { log(`Batería no disponible: ${e.message}`); }
+
+  // Info del equipo. Nota: Chrome bloquea la lectura del número de serie (2A25) por privacidad.
+  // Una sola vez por sesión y en serie: operaciones GATT simultáneas fallan con "already in progress".
+  if (!ui.info.textContent) await readDeviceInfo(server).catch((e) => log(`Device Info no disponible: ${e.message}`));
+
+  // Servicios propietarios: suscripción y lectura para la etapa de ingeniería inversa
+  await explorer.attach(server).catch((e) => log(`Explorador: ${e.message}`));
+
+  setStatus(`Conectado a ${device.name ?? 'dispositivo'}. Esperando mediciones…`);
+  ui.connect.disabled = true;
+  ui.disconnect.disabled = false;
+  setState('connected');
+  connectedAt = Date.now();
+}
+
+const explorer = new Explorer($('explorer'), log, showActivity);
+
+function showActivity({ steps, meters, kcal }) {
+  $('steps').textContent = steps.toLocaleString('es-AR');
+  $('distance').textContent = (meters / 1000).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  $('kcal').textContent = kcal.toLocaleString('es-AR');
+}
+
+function onHeartRate(event) {
+  const m = parseHeartRate(event.target.value);
+  const t = Date.now();
+  samples.push({ t, bpm: m.bpm, rr: m.rr });
+  ui.bpm.textContent = m.bpm;
+  // reinicia la animación del corazón en cada latido medido
+  delete document.body.dataset.beat; void document.body.offsetWidth; document.body.dataset.beat = '';
+  ui.csv.disabled = false;
+  setStatus(`Conectado a ${device.name ?? 'dispositivo'} · última medición ${new Date(t).toLocaleTimeString()}`);
+
+  if (m.rr.length) {
+    rrWindow.push(...m.rr);
+    while (rrWindow.length > 60) rrWindow.shift();
+    const h = rmssd(rrWindow);
+    ui.hrv.textContent = h == null ? '--' : h.toFixed(0);
+  }
+  if (m.contact === false) setStatus('Sin contacto con la piel: ajustá la pulsera.');
+  drawChart();
+}
+
+function showBattery(pct) {
+  ui.battery.textContent = `${pct}%`;
+  document.querySelector('.battery')?.style.setProperty('--batt', `${pct}%`);
+}
+
+async function readDeviceInfo(server) {
+  const svc = await server.getPrimaryService('device_information');
+  const dec = new TextDecoder();
+  const fields = {
+    manufacturer_name_string: 'Fabricante',
+    model_number_string: 'Modelo',
+    firmware_revision_string: 'Firmware',
+    hardware_revision_string: 'Hardware',
+    software_revision_string: 'Software',
+  };
+  const out = [];
+  for (const [uuid, label] of Object.entries(fields)) {
+    try {
+      const v = await (await svc.getCharacteristic(uuid)).readValue();
+      out.push(`${label}: ${dec.decode(v).replace(/\0/g, '').trim()}`);
+    } catch { /* característica ausente o bloqueada */ }
+  }
+  ui.info.textContent = out.join(' · ');
+}
+
+async function onDisconnected() {
+  explorer.detach();
+  ui.connect.disabled = false;
+  ui.disconnect.disabled = true;
+  if (userDisconnected) { setState('idle'); setStatus('Desconectado.'); log('Desconectado por el usuario'); return; }
+  // Si se corta durante un reintento, el bucle que ya está corriendo se encarga: no arrancar otro.
+  if (reconnecting) return;
+
+  const secs = connectedAt ? Math.round((Date.now() - connectedAt) / 1000) : '?';
+  connectedAt = 0;
+  log(`Conexión perdida tras ${secs} s, reintentando…`);
+  setState('reconnecting');
+  reconnecting = true;
+  try {
+    for (let attempt = 1, wait = 1000; attempt <= 8; attempt++, wait = Math.min(wait * 2, 15000)) {
+      setStatus(`Conexión perdida. Reintento ${attempt}/8…`);
+      await new Promise((r) => setTimeout(r, wait));
+      if (userDisconnected) { setState('idle'); return; }
+      try { await connect(); log('Reconectado'); return; }
+      catch (e) { log(`Reintento ${attempt} falló: ${e.message}`); }
+    }
+    setState('idle');
+    setStatus('No se pudo reconectar. Tocá "Conectar" de nuevo.');
+  } finally {
+    reconnecting = false;
+  }
+}
+
+function drawChart() {
+  const c = ui.chart;
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const now = Date.now();
+  const pts = samples.filter((s) => now - s.t <= CHART_SECONDS * 1000);
+  if (pts.length < 2) return;
+
+  const vals = pts.map((p) => p.bpm);
+  const lo = Math.min(...vals) - 5, hi = Math.max(...vals) + 5;
+  const x = (t) => w - ((now - t) / (CHART_SECONDS * 1000)) * w;
+  const y = (v) => h - ((v - lo) / (hi - lo)) * h;
+
+  const css = getComputedStyle(document.documentElement);
+  const ink = css.getPropertyValue('--ink').trim() || '#111';
+  const coral = css.getPropertyValue('--coral').trim() || '#ff5a3c';
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 6]);
+  ctx.fillStyle = ink;
+  ctx.font = '700 12px "Space Mono", monospace';
+  for (const v of [Math.ceil(lo), Math.round((lo + hi) / 2), Math.floor(hi)]) {
+    ctx.beginPath(); ctx.moveTo(0, y(v)); ctx.lineTo(w, y(v)); ctx.stroke();
+    ctx.fillText(String(v), 8, y(v) - 5);
+  }
+  ctx.setLineDash([]);
+
+  const path = () => {
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(x(p.t), y(p.bpm)) : ctx.moveTo(x(p.t), y(p.bpm))));
+  };
+  // relleno bajo la curva
+  path();
+  ctx.lineTo(x(pts.at(-1).t), h); ctx.lineTo(x(pts[0].t), h); ctx.closePath();
+  ctx.fillStyle = coral; ctx.fill();
+  // línea gruesa negra
+  path();
+  ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = ink; ctx.stroke();
+  // punto de la última medición
+  const last = pts.at(-1);
+  ctx.beginPath(); ctx.arc(x(last.t) - 8, y(last.bpm), 7, 0, Math.PI * 2);
+  ctx.fillStyle = coral; ctx.fill(); ctx.lineWidth = 3; ctx.stroke();
+}
+
+function exportCsv() {
+  const rows = ['timestamp_iso,bpm,rr_ms'];
+  for (const s of samples) {
+    rows.push(`${new Date(s.t).toISOString()},${s.bpm},${s.rr.map((r) => r.toFixed(1)).join(' ')}`);
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
+  a.download = `pulso-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+window.addEventListener('resize', drawChart);

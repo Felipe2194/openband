@@ -1,0 +1,195 @@
+// Panel de exploración de los servicios propietarios (FDDA y A6ED0801).
+// - Se suscribe a todo lo que notifica/indica y loguea los bytes en hex.
+// - Lee las características legibles.
+// - Permite escribir hex arbitrario o comandos predefinidos.
+//
+// Hipótesis (a confirmar): FDDA es el protocolo Moyoung de Gadgetbridge con otros UUIDs:
+//   FDD1 ~ FEE1 (pasos en vivo), FDD2 ~ FEE2 (comandos), FDD3 ~ FEE3 (respuestas).
+//   Trama: FE EA <0x20 + len>>8> <len & 0xFF> <cmd> <payload...>, len incluye los 5 bytes de cabecera.
+
+export const VENDOR_A6ED = 'a6ed0801-d344-460a-8075-b9e8ec90d71b';
+export const VENDOR_FDDA = 0xfdda;
+
+export const toHex = (buf) =>
+  [...new Uint8Array(buf.buffer ?? buf, buf.byteOffset ?? 0, buf.byteLength)]
+    .map((b) => b.toString(16).padStart(2, '0')).join(' ');
+
+export function fromHex(str) {
+  const clean = str.replace(/0x/gi, '').replace(/[^0-9a-f]/gi, '');
+  if (clean.length % 2) throw new Error('Cantidad impar de dígitos hex');
+  return new Uint8Array(clean.match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+}
+
+// La H1 usa el formato Moyoung pero con cabecera FD DA (como su servicio 0xFDDA) en vez de FE EA,
+// y 0x10 en el byte 2 (variante de MTU 20). Confirmado por lo que la pulsera manda en FDD3.
+export const HEADER_FDDA = [0xfd, 0xda];
+export const HEADER_FEEA = [0xfe, 0xea];
+
+/** Arma una trama: <cabecera 2B> <lenHighBase + len>>8> <len & 0xFF> <cmd> <payload...> */
+export function moyoungPacket(cmd, payload = [], lenHighBase = 0x10, header = HEADER_FDDA) {
+  const len = payload.length + 5;
+  return new Uint8Array([...header, lenHighBase + (len >> 8), len & 0xff, cmd, ...payload]);
+}
+
+/** Decodifica una trama entrante, o devuelve null si no tiene el formato. */
+export function parsePacket(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (b.length < 5 || !((b[0] === 0xfd && b[1] === 0xda) || (b[0] === 0xfe && b[1] === 0xea))) return null;
+  const len = ((b[2] === 0x10 ? 0 : b[2] - 0x20) << 8) | b[3];
+  return { cmd: b[4], payload: b.slice(5), lenOk: len === b.length };
+}
+
+/** FDD1: tres uint24 little-endian = pasos, distancia (m), calorías (kcal). Orden según DaFitDesktop / Moyoung FEE1. */
+export function parseFdd1(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (b.length < 9) return null;
+  const u24 = (o) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
+  return [u24(0), u24(3), u24(6)];
+}
+
+const short = (uuid) => (uuid.startsWith('0000') ? uuid.slice(4, 8) : uuid.slice(0, 8));
+
+// Comandos predefinidos para probar. Todos inofensivos.
+const PRESETS = [
+  { label: 'Buscar pulsera (cmd 97)', target: 'fdd2', bytes: () => moyoungPacket(97) },
+  { label: 'Buscar pulsera por FDD5', target: 'fdd5', bytes: () => moyoungPacket(97) },
+  { label: 'Consultar alarmas (cmd 33)', target: 'fdd2', bytes: () => moyoungPacket(33) },
+  { label: 'Medir pulso (cmd 109)', target: 'fdd2', bytes: () => moyoungPacket(109, [0]) },
+  // (Se quitó "Leer FDD4": leerla sin autenticación hace que la pulsera corte la conexión.)
+];
+
+export class Explorer {
+  constructor(root, log, onActivity = () => {}) {
+    this.log = log;
+    this.onActivity = onActivity;
+    this.chars = new Map(); // short uuid -> characteristic
+    root.innerHTML = `
+      <h2>Explorador del protocolo propio</h2>
+      <div class="row-inline">
+        <select id="ex-target"></select>
+        <input id="ex-hex" placeholder="hex, ej: fd da 10 05 61" size="32" />
+        <button id="ex-send">Enviar</button>
+      </div>
+      <div class="row-inline" id="ex-presets"></div>
+      <div class="row-inline">
+        <label for="ex-auto"><b>Auto-responder a cmd 2 y 3:</b></label>
+        <select id="ex-auto">
+          <option value="off">Apagado</option>
+          <option value="echo">Eco: devolver la misma trama por FDD2</option>
+          <option value="ack">Ack: trama vacía con el mismo cmd por FDD2</option>
+          <option value="echo5">Eco por FDD5</option>
+          <option value="ack5">Ack por FDD5</option>
+        </select>
+      </div>
+      <div id="ex-traffic"></div>`;
+    this.target = root.querySelector('#ex-target');
+    this.hex = root.querySelector('#ex-hex');
+    this.traffic = root.querySelector('#ex-traffic');
+    this.auto = root.querySelector('#ex-auto');
+    this.auto.value = localStorage.getItem('openband.autoReply') ?? 'off';
+    this.auto.addEventListener('change', () => {
+      localStorage.setItem('openband.autoReply', this.auto.value);
+      this.log(`Auto-respuesta: ${this.auto.selectedOptions[0].text}`);
+    });
+    root.querySelector('#ex-send').addEventListener('click', () => this.sendHex());
+    this.hex.addEventListener('keydown', (e) => e.key === 'Enter' && this.sendHex());
+
+    const presets = root.querySelector('#ex-presets');
+    for (const p of PRESETS) {
+      const b = document.createElement('button');
+      b.textContent = p.label;
+      b.addEventListener('click', () => (p.read ? this.read(p.read) : this.write(p.target, p.bytes())));
+      presets.append(b);
+    }
+  }
+
+  traffic_(dir, uuid, bytes) {
+    const line = document.createElement('div');
+    line.className = dir === '→' ? 'tx' : 'rx';
+    let note = '';
+    const p = parsePacket(bytes);
+    if (p) note = `   [cmd ${p.cmd} (0x${p.cmd.toString(16)}) datos: ${toHex(p.payload) || '-'}${p.lenOk ? '' : ' · largo no coincide'}]`;
+    else if (uuid === 'fdd1' && parseFdd1(bytes)) note = `   [${parseFdd1(bytes).join(' / ')}]`;
+    line.textContent = `${new Date().toLocaleTimeString()}  ${dir} ${uuid}  ${toHex(bytes)}${note}`;
+    this.traffic.prepend(line);
+    if (uuid === 'fdd1' && dir !== '→') {
+      const a = parseFdd1(bytes);
+      if (a) this.onActivity({ steps: a[0], meters: a[1], kcal: a[2] });
+    }
+    console.log('[OpenBand]', line.textContent);
+  }
+
+  /** Llamar al desconectar: las características viejas quedan inválidas tras reconectar. */
+  detach() {
+    this.chars = new Map();
+  }
+
+  async attach(server) {
+    const chars = new Map();
+    for (const svcUuid of [VENDOR_FDDA, VENDOR_A6ED]) {
+      let svc;
+      try { svc = await server.getPrimaryService(svcUuid); } catch { continue; }
+      for (const c of await svc.getCharacteristics()) {
+        const id = short(c.uuid);
+        chars.set(id, c);
+        if (c.properties.notify || c.properties.indicate) {
+          c.addEventListener('characteristicvaluechanged', (e) => {
+            this.traffic_('←', id, e.target.value);
+            this.autoReply(e.target.value);
+          });
+          try { await c.startNotifications(); } catch (e) { this.log(`No se pudo suscribir a ${id}: ${e.message}`); }
+        }
+        // FDD4 exige autenticación (bonding): leerla falla y puede entorpecer la conexión.
+        if (c.properties.read && id !== 'fdd4') {
+          try { this.traffic_('read', id, await c.readValue()); } catch (e) { this.log(`No se pudo leer ${id}: ${e.message}`); }
+        }
+      }
+    }
+    this.chars = chars; // recién ahora quedan habilitadas para escribir
+    const writable = [...this.chars].filter(([, c]) => c.properties.write || c.properties.writeWithoutResponse);
+    const prev = this.target.value;
+    this.target.innerHTML = writable.map(([id]) => `<option value="${id}">${id}</option>`).join('');
+    if (prev && this.chars.has(prev)) this.target.value = prev;
+  }
+
+  /** Experimento: responder a las tramas cmd 2 / cmd 3 que la pulsera manda antes de cortar. */
+  autoReply(value) {
+    const mode = this.auto.value;
+    if (mode === 'off') return;
+    const p = parsePacket(value);
+    if (!p || (p.cmd !== 2 && p.cmd !== 3)) return;
+    const target = mode.endsWith('5') ? 'fdd5' : 'fdd2';
+    const bytes = mode.startsWith('echo')
+      ? new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength))
+      : moyoungPacket(p.cmd);
+    this.write(target, bytes);
+  }
+
+  sendHex() {
+    try { this.write(this.target.value, fromHex(this.hex.value)); }
+    catch (e) { this.log(`Hex inválido: ${e.message}`); }
+  }
+
+  async read(id) {
+    const c = this.chars.get(id);
+    if (!c) return this.log(`${id} no disponible todavía: esperá a que diga "Reconectado"`);
+    try {
+      this.traffic_('read', id, await c.readValue());
+      this.log(`Lectura de ${id} OK: la conexión está autenticada`);
+    } catch (e) {
+      this.log(`No se pudo leer ${id}: ${e.message}`);
+    }
+  }
+
+  async write(id, bytes) {
+    const c = this.chars.get(id);
+    if (!c) return this.log(`${id} no disponible todavía: esperá a que diga "Reconectado"`);
+    try {
+      if (c.properties.writeWithoutResponse) await c.writeValueWithoutResponse(bytes);
+      else await c.writeValueWithResponse(bytes);
+      this.traffic_('→', id, bytes);
+    } catch (e) {
+      this.log(`Error escribiendo en ${id}: ${e.message}`);
+    }
+  }
+}
