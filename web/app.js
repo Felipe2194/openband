@@ -48,6 +48,13 @@ if (!navigator.bluetooth) {
   });
 }
 
+// En iOS la app oficial mantiene la conexión BLE en segundo plano aunque se cierre, y la pulsera
+// conectada deja de anunciarse: por eso no aparece en la lista de Bluefy.
+if (navigator.bluetooth && /iPhone|iPad|iPod/.test(navigator.userAgent)) {
+  setStatus('iPhone: si la H1 no aparece, quitale el permiso de Bluetooth a la app oficial '
+    + '(Ajustes > Privacidad y seguridad > Bluetooth), apagá y prendé el Bluetooth y volvé a buscar.');
+}
+
 const OPTIONAL_SERVICES = [HR_SERVICE, BATTERY_SERVICE, DEVICE_INFO, VENDOR_A6ED, VENDOR_FDDA];
 
 async function pickAndConnect(acceptAll) {
@@ -56,13 +63,19 @@ async function pickAndConnect(acceptAll) {
     device = await navigator.bluetooth.requestDevice(
       acceptAll
         ? { acceptAllDevices: true, optionalServices: OPTIONAL_SERVICES }
-        : { filters: [{ namePrefix: 'H1' }, { services: [HR_SERVICE] }], optionalServices: OPTIONAL_SERVICES },
+        : { filters: [{ namePrefix: 'H1' }, { services: [VENDOR_FDDA] }, { services: [HR_SERVICE] }], optionalServices: OPTIONAL_SERVICES },
     );
     log(`Elegido: ${device.name ?? '(sin nombre)'}`);
     userDisconnected = false;
     device.addEventListener('gattserverdisconnected', onDisconnected);
     await connect();
   } catch (e) {
+    // Bluefy rechaza con un número (p. ej. 2) cuando se cierra la lista sin elegir nada.
+    if (stage === 'elegir dispositivo' && (typeof e === 'number' || e?.name === 'NotFoundError')) {
+      log('Búsqueda cancelada o sin dispositivos elegidos');
+      setStatus('No se eligió ningún dispositivo. Tocá "Conectar" para buscar de nuevo.');
+      return;
+    }
     log(`Falló en "${stage}": ${errText(e)}`);
     setStatus(`No se pudo conectar (${stage}): ${errText(e)}`);
   }
@@ -77,6 +90,25 @@ ui.disconnect.addEventListener('click', () => {
 });
 
 ui.csv.addEventListener('click', exportCsv);
+
+// Copiar / limpiar las terminales (registro y tráfico). Las líneas están en orden inverso: se copian cronológicas.
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-copy], [data-clear]');
+  if (!btn) return;
+  const box = $(btn.dataset.copy ?? btn.dataset.clear);
+  if (btn.dataset.clear) { box.replaceChildren(); return; }
+  const text = [...box.children].map((d) => d.textContent).reverse().join('\n');
+  const old = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = '¡Copiado!';
+  } catch {
+    // Respaldo para navegadores sin Clipboard API: seleccionar el texto para copiarlo a mano.
+    getSelection().selectAllChildren(box);
+    btn.textContent = 'Seleccionado';
+  }
+  setTimeout(() => { btn.textContent = old; }, 1500);
+});
 
 async function connect() {
   setStatus(`Conectando a ${device.name ?? 'dispositivo'}…`);

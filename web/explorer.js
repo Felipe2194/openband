@@ -49,7 +49,11 @@ export function parseFdd1(bytes) {
   return [u24(0), u24(3), u24(6)];
 }
 
-const short = (uuid) => (uuid.startsWith('0000') ? uuid.slice(4, 8) : uuid.slice(0, 8));
+// En minúsculas: Bluefy (iOS) entrega los UUID en mayúsculas ('0000FDD2-…') y Chrome en minúsculas.
+export const short = (uuid) => {
+  const u = uuid.toLowerCase();
+  return u.startsWith('0000') ? u.slice(4, 8) : u.slice(0, 8);
+};
 
 // Comandos predefinidos para probar. Todos inofensivos.
 const PRESETS = [
@@ -69,7 +73,7 @@ export class Explorer {
       <h2>Explorador del protocolo propio</h2>
       <div class="row-inline">
         <select id="ex-target"></select>
-        <input id="ex-hex" placeholder="hex, ej: fd da 10 05 61" size="32" />
+        <input id="ex-hex" placeholder="hex, ej: fd da 10 05 61" autocapitalize="off" autocorrect="off" spellcheck="false" />
         <button id="ex-send">Enviar</button>
       </div>
       <div class="row-inline" id="ex-presets"></div>
@@ -82,6 +86,10 @@ export class Explorer {
           <option value="echo5">Eco por FDD5</option>
           <option value="ack5">Ack por FDD5</option>
         </select>
+      </div>
+      <div class="term-tools">
+        <button data-copy="ex-traffic">Copiar tráfico</button>
+        <button data-clear="ex-traffic">Limpiar</button>
       </div>
       <div id="ex-traffic"></div>`;
     this.target = root.querySelector('#ex-target');

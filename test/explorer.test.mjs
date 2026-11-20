@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { moyoungPacket, parsePacket, parseFdd1, fromHex, toHex, HEADER_FEEA } from '../web/explorer.js';
+import { moyoungPacket, parsePacket, parseFdd1, fromHex, toHex, short, HEADER_FEEA } from '../web/explorer.js';
 
 test('trama "buscar reloj" con cabecera FD DA', () => {
   assert.equal(toHex(moyoungPacket(97)), 'fd da 10 05 61');
@@ -27,4 +27,10 @@ test('FDD1 como tres uint24 LE', () => {
 test('fromHex tolera espacios y 0x', () => {
   assert.deepEqual([...fromHex('0xFE ea:20 05')], [0xfe, 0xea, 0x20, 0x05]);
   assert.throws(() => fromHex('abc'));
+});
+
+test('short() normaliza mayúsculas de Bluefy', () => {
+  assert.equal(short('0000FDD2-0000-1000-8000-00805F9B34FB'), 'fdd2');
+  assert.equal(short('0000fdd2-0000-1000-8000-00805f9b34fb'), 'fdd2');
+  assert.equal(short('A6ED0802-D344-460A-8075-B9E8EC90D71B'), 'a6ed0802');
 });

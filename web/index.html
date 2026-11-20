@@ -160,6 +160,59 @@
     #ex-traffic .tx { color: #7cc4ff; }
     #ex-traffic .rx { color: var(--lime); }
 
+    /* Botones copiar / limpiar sobre las terminales */
+    .term-tools { display: flex; gap: .5rem; margin: 0 0 .6rem; }
+    .term-tools button { font-size: .8rem; padding: .35rem .7rem; box-shadow: 3px 3px 0 var(--ink); }
+    .terminal > div, #ex-traffic > div { overflow-wrap: anywhere; padding: .1rem 0; border-bottom: 1px dashed #ffffff22; }
+
+    /* ---------- Celular ---------- */
+    /* Nada puede ensanchar la página: columnas que se achican y texto largo que corta línea. */
+    html, body { overflow-x: hidden; }
+    .stats > *, .act-grid > *, .grid2 > *, .actions > * { min-width: 0; }
+    .grid2 { grid-template-columns: minmax(0, 1fr); }
+    .act-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #info { overflow-wrap: anywhere; }
+    #explorer select { max-width: 100%; }
+
+    @media (max-width: 560px) {
+      :root { --shadow: 4px 4px 0 var(--ink); --shadow-sm: 3px 3px 0 var(--ink); --border: 2.5px solid var(--ink); }
+      main { padding: .8rem .7rem 3rem; }
+      .topbar { border-radius: 14px; font-size: .68rem; }
+      #info { flex-basis: 100%; text-transform: none; letter-spacing: 0; }
+      .topbar .spacer { display: none; }
+      .hero { margin: 1.2rem 0 1rem; }
+      .hero h1 { font-size: 15vw; }
+      .hero h1 span { -webkit-text-stroke-width: 2px; }
+      .hero p { font-size: .95rem; }
+
+      .actions { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+      .actions button { width: 100%; padding: .7rem .5rem; font-size: .95rem; }
+      #status { display: block; font-size: .78rem; margin-bottom: 1rem; }
+
+      .card { padding: .8rem .9rem; }
+      .stats { gap: .8rem; margin-bottom: 1rem; }
+      .value { font-size: 2.4rem; }
+      .pulse .value { font-size: 4rem; }
+      .act-grid { gap: .5rem; }
+      .act-grid > div { padding-left: .5rem; }
+      .act-grid .value { font-size: 1.5rem; }
+      .activity, .chart-card { margin-bottom: 1rem; }
+      canvas { height: 170px; }
+      .grid2 { gap: 1rem; }
+      .panel h2, #explorer h2, .chart-card h2 { font-size: 1.15rem; }
+
+      /* Terminales más altas y legibles */
+      .terminal, #ex-traffic { font-size: .72rem; line-height: 1.45; max-height: 55vh; padding: .6rem .7rem; }
+      #explorer .row-inline { gap: .5rem; }
+      #ex-target { flex: 0 0 auto; }
+      #ex-hex { min-width: 0; flex: 1 1 140px; font-size: 16px; } /* 16px evita el zoom automático de iOS */
+      #ex-send { flex: 0 0 auto; }
+      #ex-presets { display: grid; grid-template-columns: 1fr 1fr; }
+      #ex-presets button { width: 100%; }
+      #ex-auto { width: 100%; }
+      footer { margin-top: 1.5rem; }
+    }
+
     footer {
       margin-top: 2.5rem; display: flex; gap: .8rem; flex-wrap: wrap;
       font-family: var(--mono); font-size: .75rem; text-transform: uppercase;
@@ -231,6 +284,10 @@
     <div class="grid2">
       <section class="card panel" style="background: var(--pink)">
         <h2>Registro</h2>
+        <div class="term-tools">
+          <button data-copy="log">Copiar registro</button>
+          <button data-clear="log">Limpiar</button>
+        </div>
         <div id="log" class="terminal"></div>
       </section>
       <section class="card" id="explorer"></section>
