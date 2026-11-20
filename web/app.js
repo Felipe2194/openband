@@ -1,5 +1,19 @@
 import { parseHeartRate, rmssd } from './hr.js';
-import { Explorer, VENDOR_A6ED, VENDOR_FDDA } from './explorer.js';
+import { Explorer, VENDOR_A6ED, VENDOR_FDDA, uuid16 } from './explorer.js';
+
+// UUIDs completos en vez de alias ('heart_rate'…): Bluefy (iOS) no siempre acepta los alias.
+const HR_SERVICE = uuid16(0x180d), HR_MEASUREMENT = uuid16(0x2a37);
+const BATTERY_SERVICE = uuid16(0x180f), BATTERY_LEVEL = uuid16(0x2a19);
+const DEVICE_INFO = uuid16(0x180a);
+
+/** Texto legible de cualquier error (Bluefy a veces rechaza con objetos sin .message o con strings). */
+function errText(e) {
+  if (e == null) return 'error desconocido';
+  if (typeof e === 'string') return e;
+  if (e.message) return e.name ? `${e.name}: ${e.message}` : e.message;
+  try { return JSON.stringify(e) !== '{}' ? JSON.stringify(e) : String(e); } catch { return String(e); }
+}
+let stage = ''; // en qué paso de la conexión estamos, para diagnosticar
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -34,22 +48,23 @@ if (!navigator.bluetooth) {
   });
 }
 
-const OPTIONAL_SERVICES = ['heart_rate', 'battery_service', 'device_information', VENDOR_A6ED, VENDOR_FDDA];
+const OPTIONAL_SERVICES = [HR_SERVICE, BATTERY_SERVICE, DEVICE_INFO, VENDOR_A6ED, VENDOR_FDDA];
 
 async function pickAndConnect(acceptAll) {
   try {
+    stage = 'elegir dispositivo';
     device = await navigator.bluetooth.requestDevice(
       acceptAll
         ? { acceptAllDevices: true, optionalServices: OPTIONAL_SERVICES }
-        : { filters: [{ namePrefix: 'H1' }, { services: ['heart_rate'] }], optionalServices: OPTIONAL_SERVICES },
+        : { filters: [{ namePrefix: 'H1' }, { services: [HR_SERVICE] }], optionalServices: OPTIONAL_SERVICES },
     );
     log(`Elegido: ${device.name ?? '(sin nombre)'}`);
     userDisconnected = false;
     device.addEventListener('gattserverdisconnected', onDisconnected);
     await connect();
   } catch (e) {
-    log(`${e.name}: ${e.message}`);
-    setStatus(`No se pudo conectar: ${e.message}`);
+    log(`Falló en "${stage}": ${errText(e)}`);
+    setStatus(`No se pudo conectar (${stage}): ${errText(e)}`);
   }
 }
 
@@ -65,31 +80,34 @@ ui.csv.addEventListener('click', exportCsv);
 
 async function connect() {
   setStatus(`Conectando a ${device.name ?? 'dispositivo'}…`);
+  stage = 'conectar GATT';
   const server = await device.gatt.connect();
   log(`Conectado a ${device.name ?? device.id}`);
 
   // Pulso en vivo
-  const hrService = await server.getPrimaryService('heart_rate');
-  const hrChar = await hrService.getCharacteristic('heart_rate_measurement');
+  stage = 'servicio de pulso';
+  const hrService = await server.getPrimaryService(HR_SERVICE);
+  const hrChar = await hrService.getCharacteristic(HR_MEASUREMENT);
+  stage = 'activar notificaciones de pulso';
   hrChar.addEventListener('characteristicvaluechanged', onHeartRate);
   await hrChar.startNotifications();
 
   // Batería (read + notify si lo soporta)
   try {
-    const batt = await (await server.getPrimaryService('battery_service')).getCharacteristic('battery_level');
+    const batt = await (await server.getPrimaryService(BATTERY_SERVICE)).getCharacteristic(BATTERY_LEVEL);
     showBattery((await batt.readValue()).getUint8(0));
     if (batt.properties.notify) {
       batt.addEventListener('characteristicvaluechanged', (e) => showBattery(e.target.value.getUint8(0)));
       await batt.startNotifications();
     }
-  } catch (e) { log(`Batería no disponible: ${e.message}`); }
+  } catch (e) { log(`Batería no disponible: ${errText(e)}`); }
 
   // Info del equipo. Nota: Chrome bloquea la lectura del número de serie (2A25) por privacidad.
   // Una sola vez por sesión y en serie: operaciones GATT simultáneas fallan con "already in progress".
-  if (!ui.info.textContent) await readDeviceInfo(server).catch((e) => log(`Device Info no disponible: ${e.message}`));
+  if (!ui.info.textContent) await readDeviceInfo(server).catch((e) => log(`Device Info no disponible: ${errText(e)}`));
 
   // Servicios propietarios: suscripción y lectura para la etapa de ingeniería inversa
-  await explorer.attach(server).catch((e) => log(`Explorador: ${e.message}`));
+  await explorer.attach(server).catch((e) => log(`Explorador: ${errText(e)}`));
 
   setStatus(`Conectado a ${device.name ?? 'dispositivo'}. Esperando mediciones…`);
   ui.connect.disabled = true;
@@ -132,14 +150,14 @@ function showBattery(pct) {
 }
 
 async function readDeviceInfo(server) {
-  const svc = await server.getPrimaryService('device_information');
+  const svc = await server.getPrimaryService(DEVICE_INFO);
   const dec = new TextDecoder();
   const fields = {
-    manufacturer_name_string: 'Fabricante',
-    model_number_string: 'Modelo',
-    firmware_revision_string: 'Firmware',
-    hardware_revision_string: 'Hardware',
-    software_revision_string: 'Software',
+    [uuid16(0x2a29)]: 'Fabricante',
+    [uuid16(0x2a24)]: 'Modelo',
+    [uuid16(0x2a26)]: 'Firmware',
+    [uuid16(0x2a27)]: 'Hardware',
+    [uuid16(0x2a28)]: 'Software',
   };
   const out = [];
   for (const [uuid, label] of Object.entries(fields)) {
@@ -170,7 +188,7 @@ async function onDisconnected() {
       await new Promise((r) => setTimeout(r, wait));
       if (userDisconnected) { setState('idle'); return; }
       try { await connect(); log('Reconectado'); return; }
-      catch (e) { log(`Reintento ${attempt} falló: ${e.message}`); }
+      catch (e) { log(`Reintento ${attempt} falló (${stage}): ${errText(e)}`); }
     }
     setState('idle');
     setStatus('No se pudo reconectar. Tocá "Conectar" de nuevo.');
@@ -218,13 +236,13 @@ function drawChart() {
   };
   // relleno bajo la curva
   path();
-  ctx.lineTo(x(pts.at(-1).t), h); ctx.lineTo(x(pts[0].t), h); ctx.closePath();
+  ctx.lineTo(x(pts[pts.length - 1].t), h); ctx.lineTo(x(pts[0].t), h); ctx.closePath();
   ctx.fillStyle = coral; ctx.fill();
   // línea gruesa negra
   path();
   ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = ink; ctx.stroke();
   // punto de la última medición
-  const last = pts.at(-1);
+  const last = pts[pts.length - 1];
   ctx.beginPath(); ctx.arc(x(last.t) - 8, y(last.bpm), 7, 0, Math.PI * 2);
   ctx.fillStyle = coral; ctx.fill(); ctx.lineWidth = 3; ctx.stroke();
 }

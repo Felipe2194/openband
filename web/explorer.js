@@ -8,7 +8,9 @@
 //   Trama: FE EA <0x20 + len>>8> <len & 0xFF> <cmd> <payload...>, len incluye los 5 bytes de cabecera.
 
 export const VENDOR_A6ED = 'a6ed0801-d344-460a-8075-b9e8ec90d71b';
-export const VENDOR_FDDA = 0xfdda;
+/** UUID de 16 bits a la forma completa de 128 bits (más compatible entre navegadores). */
+export const uuid16 = (n) => `0000${n.toString(16).padStart(4, '0')}-0000-1000-8000-00805f9b34fb`;
+export const VENDOR_FDDA = uuid16(0xfdda);
 
 export const toHex = (buf) =>
   [...new Uint8Array(buf.buffer ?? buf, buf.byteOffset ?? 0, buf.byteLength)]
@@ -137,11 +139,11 @@ export class Explorer {
             this.traffic_('←', id, e.target.value);
             this.autoReply(e.target.value);
           });
-          try { await c.startNotifications(); } catch (e) { this.log(`No se pudo suscribir a ${id}: ${e.message}`); }
+          try { await c.startNotifications(); } catch (e) { this.log(`No se pudo suscribir a ${id}: ${e?.message ?? e}`); }
         }
         // FDD4 exige autenticación (bonding): leerla falla y puede entorpecer la conexión.
         if (c.properties.read && id !== 'fdd4') {
-          try { this.traffic_('read', id, await c.readValue()); } catch (e) { this.log(`No se pudo leer ${id}: ${e.message}`); }
+          try { this.traffic_('read', id, await c.readValue()); } catch (e) { this.log(`No se pudo leer ${id}: ${e?.message ?? e}`); }
         }
       }
     }
@@ -167,7 +169,7 @@ export class Explorer {
 
   sendHex() {
     try { this.write(this.target.value, fromHex(this.hex.value)); }
-    catch (e) { this.log(`Hex inválido: ${e.message}`); }
+    catch (e) { this.log(`Hex inválido: ${e?.message ?? e}`); }
   }
 
   async read(id) {
@@ -177,7 +179,7 @@ export class Explorer {
       this.traffic_('read', id, await c.readValue());
       this.log(`Lectura de ${id} OK: la conexión está autenticada`);
     } catch (e) {
-      this.log(`No se pudo leer ${id}: ${e.message}`);
+      this.log(`No se pudo leer ${id}: ${e?.message ?? e}`);
     }
   }
 
@@ -185,11 +187,13 @@ export class Explorer {
     const c = this.chars.get(id);
     if (!c) return this.log(`${id} no disponible todavía: esperá a que diga "Reconectado"`);
     try {
-      if (c.properties.writeWithoutResponse) await c.writeValueWithoutResponse(bytes);
-      else await c.writeValueWithResponse(bytes);
+      // Bluefy/Safari viejos solo tienen writeValue()
+      if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) await c.writeValueWithoutResponse(bytes);
+      else if (c.writeValueWithResponse) await c.writeValueWithResponse(bytes);
+      else await c.writeValue(bytes);
       this.traffic_('→', id, bytes);
     } catch (e) {
-      this.log(`Error escribiendo en ${id}: ${e.message}`);
+      this.log(`Error escribiendo en ${id}: ${e?.message ?? e}`);
     }
   }
 }
