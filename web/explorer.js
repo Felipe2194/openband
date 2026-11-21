@@ -66,16 +66,16 @@ const PRESETS = [
 
 /**
  * Variantes de "buscar pulsera" (cmd 97) para descubrir el formato que acepta la H1:
- * cabecera FD DA / FE EA × byte 2 0x10 / 0x20 × característica FDD2 / FDD5 × escritura con / sin respuesta.
+ * cabecera FD DA / FE EA × byte 2 0x10 / 0x20 × característica FDD2 / FDD5 / a6ed0803.
  */
 export function findVariants() {
   const out = [];
   for (const [hName, header] of [['FD DA', HEADER_FDDA], ['FE EA', HEADER_FEEA]])
     for (const base of [0x10, 0x20])
-      for (const target of ['fdd2', 'fdd5'])
-        for (const mode of ['noresp', 'resp'])
-          out.push({ target, mode, bytes: moyoungPacket(97, [], base, header),
-            desc: `${hName} · 0x${base.toString(16)} · ${target} · ${mode === 'resp' ? 'con' : 'sin'} respuesta` });
+      // FDD2/FDD5 solo admiten escritura sin respuesta; a6ed0803 solo con respuesta (y contesta por indicate).
+      for (const [target, mode] of [['fdd2', 'noresp'], ['fdd5', 'noresp'], ['a6ed0803', 'resp']])
+        out.push({ target, mode, bytes: moyoungPacket(97, [], base, header),
+          desc: `${hName} · 0x${base.toString(16)} · ${target}` });
   return out;
 }
 
