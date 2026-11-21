@@ -26,7 +26,9 @@ Safari no soporta Web Bluetooth: abrí la versión publicada en Vercel (HTTPS) c
 - Fabricante `MOYOUNG-V2`. Servicio `FDDA` = variante no documentada del protocolo Moyoung (Gadgetbridge usa `FEEA`).
 - Tramas: `FD DA 10 <largo total> <cmd> <datos…>`, sin checksum. Llegan por `FDD3` (vistos: cmd 2, cmd 3).
 - `FDD1` (read/notify): pasos, distancia (m), calorías — tres uint24 little-endian. Confirmado.
-- `FDD4` exige autenticación; leerla sin ella hace que la pulsera corte.
+- `FDD4`: en Windows leerla corta la conexión; desde el iPhone (Bluefy) se lee sin problema y devuelve 6 bytes (`fe 16 0e 32 cb f6`), probablemente la dirección MAC.
+- Cada ~60 s la pulsera manda por `FDD3` la trama `fd da 10 08 03 09 03 00` (cmd 3), con o sin comandos nuestros.
+- El formato de trama coincide con Gadgetbridge (`fe ea 10 <largo> <cmd>` con MTU 20), pero cmd 97 (buscar) y cmd 49 (hora) no tienen efecto visible.
 - Los comandos enviados por `FDD2`/`FDD5` se ignoran y la pulsera corta la conexión cada 6–60 s: falta el
   saludo/vinculación que hace la app oficial. Windows no puede emparejarla a nivel sistema.
 - Próximo paso: capturar el tráfico de la app oficial al vincular (HCI snoop log en Android o PacketLogger en Mac).

@@ -92,6 +92,20 @@ export function findVariants() {
   return out;
 }
 
+// Consultas "get" sin datos de Gadgetbridge (MoyoungConstants.java): versión, idioma, sistema horario, etc.
+// Todas son de solo lectura. Se excluyen 81 (apagar) y 99 (DFU).
+export const QUERY_CMDS = [46, 43, 39, 42, 38, 36, 37, 40, 41, 44, 45, 33, 57, 0x81, 0x82, 0x83, 0x88, 0xa4];
+
+/** Cada consulta con cabecera FD DA y FE EA, por FDD2 y FDD5. */
+export function queryVariants() {
+  const out = [];
+  for (const [hName, header] of [['FD DA', HEADER_FDDA], ['FE EA', HEADER_FEEA]])
+    for (const target of ['fdd2', 'fdd5'])
+      for (const cmd of QUERY_CMDS)
+        out.push({ target, bytes: moyoungPacket(cmd, [], 0x10, header), desc: `cmd ${cmd} · ${hName} · ${target}` });
+  return out;
+}
+
 export class Explorer {
   constructor(root, log, onActivity = () => {}) {
     this.log = log;
@@ -107,6 +121,9 @@ export class Explorer {
       <div class="row-inline" id="ex-presets"></div>
       <div class="row-inline">
         <button id="ex-sweep" class="sweep">Probar todas las variantes de "Buscar pulsera"</button>
+      </div>
+      <div class="row-inline">
+        <button id="ex-query" class="sweep">Probar consultas: ¿contesta algo la pulsera?</button>
       </div>
       <p id="ex-sweep-status" class="sweep-status" hidden></p>
       <div class="row-inline">
@@ -139,6 +156,8 @@ export class Explorer {
     this.sweepBtn = root.querySelector('#ex-sweep');
     this.sweepStatus = root.querySelector('#ex-sweep-status');
     this.sweepBtn.addEventListener('click', () => (this.sweeping ? (this.sweeping = false) : this.sweep()));
+    this.queryBtn = root.querySelector('#ex-query');
+    this.queryBtn.addEventListener('click', () => (this.querying ? (this.querying = false) : this.querySweep()));
 
     const presets = root.querySelector('#ex-presets');
     for (const p of PRESETS) {
@@ -158,6 +177,9 @@ export class Explorer {
     else if (uuid === 'fdd1' && parseFdd1(bytes)) note = `   [${parseFdd1(bytes).join(' / ')}]`;
     line.textContent = `${new Date().toLocaleTimeString()}  ${dir} ${uuid}  ${toHex(bytes)}${note}`;
     this.traffic.prepend(line);
+    // Durante el barrido de consultas guardamos todo lo que llega, salvo la trama periódica cmd 3 "09 03 00".
+    if (this.querying && dir === '←' && uuid !== 'fdd1' && !(p && p.cmd === 3 && toHex(p.payload) === '09 03 00'))
+      this.queryReplies.push(`${this.queryCurrent}: ${uuid} ${toHex(bytes)}`);
     if (uuid === 'fdd1' && dir !== '→') {
       const a = parseFdd1(bytes);
       if (a) this.onActivity({ steps: a[0], meters: a[1], kcal: a[2] });
@@ -254,6 +276,35 @@ export class Explorer {
     } catch (e) {
       this.log(`Error escribiendo en ${id}: ${e?.message ?? e}`);
       return false;
+    }
+  }
+
+  /**
+   * Manda consultas "get" sin datos (según Gadgetbridge contestan siempre por la característica de entrada).
+   * Una pulsera sin pantalla puede no vibrar con cmd 97; una respuesta en fdd3 es mejor señal.
+   */
+  async querySweep() {
+    const list = queryVariants();
+    this.querying = true;
+    this.queryReplies = [];
+    this.queryBtn.textContent = 'Detener consultas';
+    this.sweepStatus.hidden = false;
+    this.log(`Consultas: ${list.length} envíos, uno cada 1,5 s`);
+    try {
+      for (let i = 0; i < list.length && this.querying; i++) {
+        const v = list[i];
+        this.queryCurrent = v.desc;
+        this.sweepStatus.textContent = `▶ Consulta ${i + 1}/${list.length}: ${v.desc}`;
+        if (await this.write(v.target, v.bytes, 'noresp')) await new Promise((r) => setTimeout(r, 1500));
+      }
+      await new Promise((r) => setTimeout(r, 2000)); // por si la última respuesta tarda
+      const n = this.queryReplies.length;
+      this.log(n ? `Respuestas a las consultas (${n}):` : 'Ninguna consulta tuvo respuesta');
+      for (const r of this.queryReplies) this.log(`  ${r}`);
+      this.sweepStatus.textContent = n ? `¡La pulsera contestó ${n} vez/veces! Mirá el log.` : 'Sin respuestas.';
+    } finally {
+      this.querying = false;
+      this.queryBtn.textContent = 'Probar consultas: ¿contesta algo la pulsera?';
     }
   }
 

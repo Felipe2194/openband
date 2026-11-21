@@ -54,3 +54,11 @@ test('sincronizar hora (cmd 49): hora local como GMT+8, big-endian, y un 8', asy
   assert.equal(((b[5] << 24) | (b[6] << 16) | (b[7] << 8) | b[8]) >>> 0, t);
   assert.equal(b[9], 8);
 });
+
+test('consultas: sin apagar ni DFU, dos cabeceras y dos características', async () => {
+  const { queryVariants, QUERY_CMDS } = await import('../web/explorer.js');
+  assert.ok(!QUERY_CMDS.includes(81) && !QUERY_CMDS.includes(99));
+  const v = queryVariants();
+  assert.equal(v.length, QUERY_CMDS.length * 4);
+  assert.equal(toHex(v[0].bytes), 'fd da 10 05 2e');
+});
