@@ -227,8 +227,15 @@ export class Explorer {
     try {
       // Bluefy/Safari viejos solo tienen writeValue() (que elige el tipo según las propiedades)
       if (noResp && c.writeValueWithoutResponse) await c.writeValueWithoutResponse(bytes);
-      else if (!noResp && c.writeValueWithResponse) await c.writeValueWithResponse(bytes);
-      else await c.writeValue(bytes);
+      else if (!noResp && c.writeValueWithResponse) {
+        // Bluefy rechaza writeValueWithResponse con un código pelado ("2"); probamos también writeValue().
+        try { await c.writeValueWithResponse(bytes); }
+        catch (e) {
+          if (!c.writeValue) throw e;
+          this.log(`writeValueWithResponse en ${id} falló (${e?.message ?? e}); reintento con writeValue`);
+          await c.writeValue(bytes);
+        }
+      } else await c.writeValue(bytes);
       this.traffic_('→', id, bytes);
       return true;
     } catch (e) {
