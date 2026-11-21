@@ -34,3 +34,11 @@ test('short() normaliza mayúsculas de Bluefy', () => {
   assert.equal(short('0000fdd2-0000-1000-8000-00805f9b34fb'), 'fdd2');
   assert.equal(short('A6ED0802-D344-460A-8075-B9E8EC90D71B'), 'a6ed0802');
 });
+
+test('variantes de buscar pulsera', async () => {
+  const { findVariants } = await import('../web/explorer.js');
+  const v = findVariants();
+  assert.equal(v.length, 16);
+  assert.equal(toHex(v[0].bytes), 'fd da 10 05 61');
+  assert.equal(toHex(v.at(-1).bytes), 'fe ea 20 05 61');
+});

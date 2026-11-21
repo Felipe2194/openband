@@ -64,6 +64,21 @@ const PRESETS = [
   // (Se quitó "Leer FDD4": leerla sin autenticación hace que la pulsera corte la conexión.)
 ];
 
+/**
+ * Variantes de "buscar pulsera" (cmd 97) para descubrir el formato que acepta la H1:
+ * cabecera FD DA / FE EA × byte 2 0x10 / 0x20 × característica FDD2 / FDD5 × escritura con / sin respuesta.
+ */
+export function findVariants() {
+  const out = [];
+  for (const [hName, header] of [['FD DA', HEADER_FDDA], ['FE EA', HEADER_FEEA]])
+    for (const base of [0x10, 0x20])
+      for (const target of ['fdd2', 'fdd5'])
+        for (const mode of ['noresp', 'resp'])
+          out.push({ target, mode, bytes: moyoungPacket(97, [], base, header),
+            desc: `${hName} · 0x${base.toString(16)} · ${target} · ${mode === 'resp' ? 'con' : 'sin'} respuesta` });
+  return out;
+}
+
 export class Explorer {
   constructor(root, log, onActivity = () => {}) {
     this.log = log;
@@ -77,6 +92,10 @@ export class Explorer {
         <button id="ex-send">Enviar</button>
       </div>
       <div class="row-inline" id="ex-presets"></div>
+      <div class="row-inline">
+        <button id="ex-sweep" class="sweep">Probar todas las variantes de "Buscar pulsera"</button>
+      </div>
+      <p id="ex-sweep-status" class="sweep-status" hidden></p>
       <div class="row-inline">
         <label for="ex-auto"><b>Auto-responder a cmd 2 y 3:</b></label>
         <select id="ex-auto">
@@ -103,6 +122,10 @@ export class Explorer {
     });
     root.querySelector('#ex-send').addEventListener('click', () => this.sendHex());
     this.hex.addEventListener('keydown', (e) => e.key === 'Enter' && this.sendHex());
+
+    this.sweepBtn = root.querySelector('#ex-sweep');
+    this.sweepStatus = root.querySelector('#ex-sweep-status');
+    this.sweepBtn.addEventListener('click', () => (this.sweeping ? (this.sweeping = false) : this.sweep()));
 
     const presets = root.querySelector('#ex-presets');
     for (const p of PRESETS) {
@@ -142,6 +165,9 @@ export class Explorer {
       for (const c of await svc.getCharacteristics()) {
         const id = short(c.uuid);
         chars.set(id, c);
+        const props = Object.entries({ read: 'read', write: 'write', writeWithoutResponse: 'writeNoResp',
+          notify: 'notify', indicate: 'indicate' }).filter(([k]) => c.properties[k]).map(([, v]) => v);
+        this.log(`${id}: ${props.join(', ') || '(sin propiedades)'}`);
         if (c.properties.notify || c.properties.indicate) {
           c.addEventListener('characteristicvaluechanged', (e) => {
             this.traffic_('←', id, e.target.value);
@@ -191,17 +217,46 @@ export class Explorer {
     }
   }
 
-  async write(id, bytes) {
+  /** mode: 'auto' (sin respuesta si se puede), 'resp' (con respuesta) o 'noresp' (sin respuesta). Devuelve true si salió. */
+  async write(id, bytes, mode = 'auto') {
     const c = this.chars.get(id);
-    if (!c) return this.log(`${id} no disponible todavía: esperá a que diga "Reconectado"`);
+    if (!c) { this.log(`${id} no disponible todavía: esperá a que diga "Reconectado"`); return false; }
+    const noResp = mode === 'noresp' || (mode === 'auto' && c.properties.writeWithoutResponse);
+    if (mode === 'noresp' && !c.properties.writeWithoutResponse) { this.log(`${id} no admite escritura sin respuesta`); return false; }
+    if (mode === 'resp' && !c.properties.write) { this.log(`${id} no admite escritura con respuesta`); return false; }
     try {
-      // Bluefy/Safari viejos solo tienen writeValue()
-      if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) await c.writeValueWithoutResponse(bytes);
-      else if (c.writeValueWithResponse) await c.writeValueWithResponse(bytes);
+      // Bluefy/Safari viejos solo tienen writeValue() (que elige el tipo según las propiedades)
+      if (noResp && c.writeValueWithoutResponse) await c.writeValueWithoutResponse(bytes);
+      else if (!noResp && c.writeValueWithResponse) await c.writeValueWithResponse(bytes);
       else await c.writeValue(bytes);
       this.traffic_('→', id, bytes);
+      return true;
     } catch (e) {
       this.log(`Error escribiendo en ${id}: ${e?.message ?? e}`);
+      return false;
+    }
+  }
+
+  /** Manda cada variante de findVariants() cada 4 s; el usuario anota en cuál vibró la pulsera. */
+  async sweep() {
+    const list = findVariants();
+    this.sweeping = true;
+    this.sweepBtn.textContent = 'Detener prueba';
+    this.sweepStatus.hidden = false;
+    this.log(`Prueba de variantes: ${list.length} intentos, uno cada 4 s. Anotá el número si vibra.`);
+    try {
+      for (let i = 0; i < list.length && this.sweeping; i++) {
+        const v = list[i];
+        const msg = `Variante ${i + 1}/${list.length}: ${v.desc}`;
+        this.sweepStatus.textContent = `▶ ${msg}`;
+        const ok = await this.write(v.target, v.bytes, v.mode);
+        this.log(`${msg}${ok ? '' : ' (omitida)'}`);
+        if (ok) await new Promise((r) => setTimeout(r, 4000));
+      }
+      this.sweepStatus.textContent = this.sweeping ? 'Prueba terminada. ¿Vibró en alguna?' : 'Prueba detenida.';
+    } finally {
+      this.sweeping = false;
+      this.sweepBtn.textContent = 'Probar todas las variantes de "Buscar pulsera"';
     }
   }
 }
