@@ -62,3 +62,10 @@ test('consultas: sin apagar ni DFU, dos cabeceras y dos características', async
   assert.equal(v.length, QUERY_CMDS.length * 4);
   assert.equal(toHex(v[0].bytes), 'fd da 10 05 2e');
 });
+
+test('mensaje de prueba (cmd 65) entra en 20 bytes', async () => {
+  const { messagePacket } = await import('../web/explorer.js');
+  const b = messagePacket();
+  assert.ok(b.length <= 20);
+  assert.equal(toHex(b.slice(0, 6)), `fd da 10 ${b.length.toString(16).padStart(2, '0')} 41 01`);
+});

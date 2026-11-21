@@ -66,7 +66,16 @@ const PRESETS = [
   { label: 'Sincronizar hora (cmd 49, FE EA)', target: 'fdd2', bytes: () => syncTimePacket(new Date(), HEADER_FEEA) },
   // En Windows leer FDD4 corta la conexión, pero en iOS puede disparar el pedido de vinculación del sistema.
   { label: 'Leer FDD4 (puede pedir vincular)', read: 'fdd4' },
+  // Lo mismo que la hace vibrar a diario: un mensaje. Entra en una sola escritura de 20 bytes.
+  { label: 'Mensaje de prueba (cmd 65, FD DA, FDD2)', target: 'fdd2', bytes: () => messagePacket() },
+  { label: 'Mensaje de prueba (cmd 65, FE EA, FDD2)', target: 'fdd2', bytes: () => messagePacket(HEADER_FEEA) },
+  { label: 'Mensaje de prueba (cmd 65, FD DA, FDD5)', target: 'fdd5', bytes: () => messagePacket() },
 ];
+
+/** cmd 65 (mensaje), según Gadgetbridge: {tipo, texto UTF-8 "remitente:texto"}. Tipo 1 = SMS. */
+export function messagePacket(header = HEADER_FDDA, text = 'OpenBand:Hola', type = 1) {
+  return moyoungPacket(65, [type, ...new TextEncoder().encode(text)], 0x10, header);
+}
 
 /**
  * cmd 49 (sincronizar hora), según Gadgetbridge: la hora local "como si" fuera GMT+8, en segundos,
