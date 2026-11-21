@@ -61,8 +61,21 @@ const PRESETS = [
   { label: 'Buscar pulsera por FDD5', target: 'fdd5', bytes: () => moyoungPacket(97) },
   { label: 'Consultar alarmas (cmd 33)', target: 'fdd2', bytes: () => moyoungPacket(33) },
   { label: 'Medir pulso (cmd 109)', target: 'fdd2', bytes: () => moyoungPacket(109, [0]) },
-  // (Se quitó "Leer FDD4": leerla sin autenticación hace que la pulsera corte la conexión.)
+  // Gadgetbridge manda la hora apenas conecta; quizás la pulsera no acepta comandos hasta recibirla.
+  { label: 'Sincronizar hora (cmd 49, FD DA)', target: 'fdd2', bytes: () => syncTimePacket() },
+  { label: 'Sincronizar hora (cmd 49, FE EA)', target: 'fdd2', bytes: () => syncTimePacket(new Date(), HEADER_FEEA) },
+  // En Windows leer FDD4 corta la conexión, pero en iOS puede disparar el pedido de vinculación del sistema.
+  { label: 'Leer FDD4 (puede pedir vincular)', read: 'fdd4' },
 ];
+
+/**
+ * cmd 49 (sincronizar hora), según Gadgetbridge: la hora local "como si" fuera GMT+8, en segundos,
+ * uint32 big-endian, seguida de un 8.
+ */
+export function syncTimePacket(date = new Date(), header = HEADER_FDDA) {
+  const t = Math.floor(date.getTime() / 1000) - date.getTimezoneOffset() * 60 - 8 * 3600;
+  return moyoungPacket(49, [(t >>> 24) & 0xff, (t >>> 16) & 0xff, (t >>> 8) & 0xff, t & 0xff, 8], 0x10, header);
+}
 
 /**
  * Variantes de "buscar pulsera" (cmd 97) para descubrir el formato que acepta la H1:

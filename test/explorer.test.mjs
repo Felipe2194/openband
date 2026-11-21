@@ -43,3 +43,14 @@ test('variantes de buscar pulsera', async () => {
   assert.equal(toHex(v[0].bytes), 'fd da 10 05 61');
   assert.equal(toHex(v.at(-1).bytes), 'fe ea 20 05 61');
 });
+
+test('sincronizar hora (cmd 49): hora local como GMT+8, big-endian, y un 8', async () => {
+  const { syncTimePacket } = await import('../web/explorer.js');
+  const d = new Date(Date.UTC(2026, 0, 1, 8, 0, 0) + new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset() * 60000);
+  // 2026-01-01 08:00 local -> interpretado en GMT+8 = 2026-01-01 00:00 UTC
+  const t = Date.UTC(2026, 0, 1) / 1000;
+  const b = syncTimePacket(d);
+  assert.equal(toHex(b.slice(0, 5)), 'fd da 10 0a 31');
+  assert.equal(((b[5] << 24) | (b[6] << 16) | (b[7] << 8) | b[8]) >>> 0, t);
+  assert.equal(b[9], 8);
+});

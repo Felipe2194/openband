@@ -150,7 +150,7 @@ async function connect() {
 
 const explorer = new Explorer($('explorer'), log, showActivity);
 // Subir este número en cada cambio: si el log muestra uno viejo, la página no se recargó.
-const VERSION = 5;
+const VERSION = 6;
 log(`OpenBand versión ${VERSION} — si no coincide con la última publicada, recargá la página`);
 
 function showActivity({ steps, meters, kcal }) {
