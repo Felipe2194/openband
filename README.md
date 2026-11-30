@@ -1,6 +1,46 @@
-# OpenBand
+<div align="center">
 
-Cliente BLE propio para la pulsera Soul "H1". Etapa 1: pulso en vivo y batería.
+# 💓 OpenBand
+
+**Cliente Bluetooth propio para la pulsera Soul H1: tus datos, sin la app oficial.**
+Pulso en vivo, batería, HRV, pasos y exportación a CSV — más la ingeniería inversa de su protocolo propietario.
+
+[![Demo](https://img.shields.io/badge/demo-openband--woad.vercel.app-ff5a36?style=for-the-badge&logo=vercel&logoColor=white)](https://openband-woad.vercel.app)
+
+![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
+![Web Bluetooth](https://img.shields.io/badge/Web_Bluetooth-0082FC?style=flat-square&logo=bluetooth&logoColor=white)
+![Python](https://img.shields.io/badge/Python_·_bleak-3776AB?style=flat-square&logo=python&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=nodedotjs&logoColor=white)
+![Zero deps](https://img.shields.io/badge/dependencias-0-22c55e?style=flat-square)
+
+<img src="docs/img/app.png" alt="Interfaz de OpenBand" width="820" />
+
+</div>
+
+---
+
+## ✨ Por qué es interesante
+
+- **Hardware real + protocolo sin documentar**: el fabricante no publica la API. Se identificó el servicio propietario `FDDA` como una variante del protocolo Moyoung y se decodificó el formato de tramas a partir de capturas BLE.
+- **Estándares Bluetooth GATT**: parser propio del *Heart Rate Measurement* (`2A37`) con soporte uint8/uint16, contacto, energía e intervalos RR, y cálculo de **HRV (RMSSD)**.
+- **Sin dependencias**: el cliente web es JavaScript puro; el parser es reutilizable y tiene tests.
+- **Dos clientes**: navegador (Web Bluetooth, también desde iPhone con Bluefy) y Python (`bleak`) con reconexión y log a CSV.
+
+## 🏗️ Cómo funciona
+
+```mermaid
+flowchart LR
+    B[⌚ Pulsera Soul H1<br/>BLE] -- "GATT 2A37<br/>pulso + intervalos RR" --> W
+    B -- "FDD1<br/>pasos · km · kcal" --> W
+    B -- "FDD3 tramas propietarias<br/>FD DA 10 largo cmd …" --> W
+    subgraph W["🌐 Cliente web · Web Bluetooth"]
+        HR[hr.js<br/>parser 2A37 + RMSSD]
+        APP[app.js<br/>conexión · reconexión · gráfico]
+        EX[explorer.js<br/>log de servicios propietarios]
+    end
+    APP --> CSV[(Exportación CSV)]
+    B -. bleak .-> PY[🐍 hr_monitor.py<br/>CLI con log a CSV]
+```
 
 ## Prototipo web (Web Bluetooth) — recomendado para empezar
 
